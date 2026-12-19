@@ -109,3 +109,38 @@ test('Upstage 오류 응답은 상태 코드와 함께 안내한다', async () =
     assert.match(result.error, /Upstage 문서 파싱 실패\(401\): Invalid API key/);
   } finally { globalThis.fetch = original; }
 });
+
+// ---------- 실제 Upstage 응답(document-parse-260930, 2026-12-20 GitHub Actions 실호출) ----------
+import { readFileSync } from 'node:fs';
+const REAL = JSON.parse(readFileSync(new URL('./fixtures/upstage_real_aiedap_sample.json', import.meta.url), 'utf8'));
+
+test('실제 응답: 기본정보 14개 키와 6개 차시의 도입·전개·마무리를 찾는다', () => {
+  const { layout, matchedTemplate, stats } = parseLessonPlan(REAL);
+  assert.equal(matchedTemplate, true);
+  assert.equal(stats.identityFields, 14);
+  assert.equal(layout.identity.subject, '실과');
+  assert.equal(layout.identity.author, '이유림');
+  assert.deepEqual(layout.objectives.map(item => item.label), ['성취기준', '인공지능 관련 내용', '교과+AI융합']);
+  assert.equal(layout.evaluation.length, 1);
+  assert.deepEqual(layout.flow.map(group => group.label), ['1차시', '2차시', '3차시', '4차시', '5차시', '6차시']);
+  for (const group of layout.flow) assert.deepEqual(group.steps.map(step => step.stage), ['도입', '전개', '마무리'], group.label);
+});
+
+test('실제 응답: 빈 행으로 밀려난 OCR 조각을 앞 칸에 붙이고 경고한다', () => {
+  const { layout, warnings, text } = parseLessonPlan(REAL);
+  assert.match(layout.flow[5].steps[1].content, /새로운 아 이디어 구상하기\.$/);
+  assert.match(layout.flow[3].steps[1].content, /프로그램 구성하기\. 하고$/);
+  assert.equal(warnings.filter(w => w.includes('OCR 조각')).length, 2);
+  assert.doesNotMatch(text, /^하고$/m);
+  assert.equal(groundDraftLayout(layout, text).removedCount, 0);
+});
+
+test('실제 응답: 정교화·분석 결과를 제목별 notes로 나누고 목록 항목을 정리한다', () => {
+  const { layout } = parseLessonPlan(REAL);
+  const byHeading = Object.fromEntries(layout.notes.map(note => [note.heading, note]));
+  assert.equal(byHeading['분석 결과'].paragraphs.length, 4);
+  assert.equal(byHeading['학습자 특성'].items.length, 5);
+  assert.match(byHeading['학습자 특성'].items[0], /^선수 지식:.*부족할 수 있음\.$/);
+  assert.ok(Object.values(byHeading).flatMap(note => note.items).some(item => item.startsWith('7. 성취기준 분석 결과')));
+  assert.ok(byHeading['성취기준'].paragraphs[0].startsWith('[6실04-06]'));
+});

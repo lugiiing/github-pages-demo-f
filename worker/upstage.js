@@ -73,6 +73,11 @@ const OBJECTIVES = new Set(['성취기준', '인공지능관련내용', '교과+
 const GROUP_LABELS = new Set(['수업목표', 'AIEDAPAI융합수업지도안']);
 const EVAL_HEADERS = new Set(['성취기준', '성취기준별성취수준', '상', '중', '하']);
 const STAGES = new Set(['도입', '전개', '마무리', '정리']);
+// 표 밖 본문에서 문단으로 인식돼도 제목으로 다룰 양식 고정 라벨
+const NOTE_HEADINGS = new Set(['정교화결과', '분석결과', '성취기준', '학습자특성']);
+// 병합된 단계 칸의 아래 빈 행에 들어온 짧은 글은 OCR이 줄바꿈 조각을 밀어낸 것으로 봅니다(실제 응답에서 확인).
+const FRAGMENT_MAX = 20;
+const BULLET = /^[●○■□▪•·\-*]\s*/;
 const isLabel = text => { const key = label(text); return key in IDENTITY || OBJECTIVES.has(key) || GROUP_LABELS.has(key); };
 const SESSION = /(\d+)\s*차시(?:\s*[·ㆍ•.\-/]?\s*(\d+\s*분))?/;
 const emptyIdentity = () => Object.fromEntries(Object.values(IDENTITY).map(key => [key, '']));
@@ -156,22 +161,32 @@ export function parseLessonPlan(response) {
     }
     const stageIndex = cells.findIndex(cell => STAGES.has(label(cell.text)));
     const rest = stageIndex >= 0 ? cells.slice(stageIndex + 1) : cells.filter((_, i) => i !== sessionIndex && cells[i].text !== '');
-    const stage = stageIndex >= 0 ? cells[stageIndex].text.trim() : lastStage;
+    const stageCell = stageIndex >= 0 ? cells[stageIndex] : null;
+    const stage = stageCell ? stageCell.text.trim() : lastStage;
     const content = rest[0]?.text || '';
     const tool = rest[1]?.text || '';
     if (!content && !tool) return;
+    const previous = group.steps.at(-1);
+    if (previous?.stageCell && previous.stageCell === stageCell && content && !tool && content.length <= FRAGMENT_MAX) {
+      previous.contentCell.text = `${previous.contentCell.text} ${content}`;
+      rest[0].text = '';
+      previous.content = previous.contentCell.text;
+      warnings.push(`${group.label || '?'} ${stage}: 빈 행에 분리된 OCR 조각 "${content}"을(를) 앞 칸 끝에 붙였습니다. 원문 위치와 대조가 필요합니다.`);
+      return;
+    }
     if (!stage) warnings.push(`단계(도입·전개·마무리)를 찾지 못한 수업 내용: ${content.slice(0, 60)}`);
     if (rest.length > 2) warnings.push(`수업 흐름 행의 셀 수가 예상보다 많음(${rest.length}칸): ${content.slice(0, 60)}`);
     lastStage = stage;
-    group.steps.push({ stage, content, tool });
+    group.steps.push({ stage, content, tool, stageCell, contentCell:rest[0] });
   };
 
   const addNoteText = (element, text) => {
-    const heading = element.category?.startsWith('heading');
+    const heading = element.category?.startsWith('heading') || NOTE_HEADINGS.has(label(text));
+    text = text.replace(/\s*\n\s*/g, ' ').trim();
     if (heading || !notes.length) notes.push({ heading:heading ? text : '', paragraphs:[], items:[] });
     if (heading) return;
     const note = notes.at(-1);
-    if (element.category === 'list') note.items.push(...text.split('\n').map(line => line.replace(/^[•·\-*]\s*/, '').trim()).filter(Boolean));
+    if (element.category === 'list') note.items.push(...text.replace(BULLET, '').split(/\s+(?=\d+\.\s)/).map(item => item.trim()).filter(Boolean));
     else note.paragraphs.push(text);
   };
 
@@ -185,8 +200,8 @@ export function parseLessonPlan(response) {
         position = { table:tableCount, row:rowIndex };
         const cells = uniqueCells(row);
         handleRow(cells);
-        const fresh = cells.filter(cell => !seen.has(cell.id) && seen.add(cell.id)).map(cell => cell.text.replace(/\n/g, ' ')).filter(Boolean);
-        if (fresh.length) textLines.push(fresh.join(' | '));
+        // 셀 객체를 보관했다가 마지막에 글로 만듭니다. OCR 조각을 앞 칸에 붙이면 원문 텍스트에도 같은 위치로 반영됩니다.
+        textLines.push(cells.filter(cell => !seen.has(cell.id) && seen.add(cell.id)));
       }
       continue;
     }
@@ -197,7 +212,7 @@ export function parseLessonPlan(response) {
     if (flow.length || section === 'flow') addNoteText(element, text);
   }
 
-  const cleanFlow = flow.filter(group => group.steps.length).map(({ start, ...group }) => group);
+  const cleanFlow = flow.filter(group => group.steps.length).map(({ start, ...group }) => ({ ...group, steps:group.steps.map(({ stage, content, tool }) => ({ stage, content, tool })) }));
   cleanFlow.forEach((group, index) => {
     if (group.label) return;
     const next = cleanFlow[index + 1]?.label.match(/\d+/)?.[0];
@@ -213,7 +228,7 @@ export function parseLessonPlan(response) {
     notes:notes.filter(note => note.paragraphs.length || note.items.length)
   };
   return {
-    text:textLines.join('\n').trim(), layout, matchedTemplate, warnings,
+    text:textLines.map(line => typeof line === 'string' ? line : line.map(cell => cell.text.replace(/\n/g, ' ')).filter(Boolean).join(' | ')).filter(Boolean).join('\n').trim(), layout, matchedTemplate, warnings,
     stats:{ pages:page, tables:tableCount, identityFields:identityCount, sessions:cleanFlow.length, steps:cleanFlow.reduce((sum, group) => sum + group.steps.length, 0) }
   };
 }
