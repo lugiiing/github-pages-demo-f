@@ -19,6 +19,7 @@ import {explicitContextFacts} from './context_facts.js';
 import {extractEnvironmentUpdates} from '../context_options.js';
 import {mergeContextPatch,CONTEXT_FIELDS} from '../context_assistant.js';
 import {REVIEW_AGENTS,DOMAIN_REVIEWED_AGENTS,OUTPUT_POLICIES,OUTPUT_REVIEW_SCHEMA,OUTPUT_REVIEW_INSTRUCTION,generateReviewed,validationError,acceptedReview,MAX_GENERATION_ATTEMPTS} from './output_review.js';
+import {upstageParse,parseLessonPlan} from './upstage.js';
 import {CHECKLIST_SCHEMA,CHECKLIST_CRITERIA,CHECKLIST_INSTRUCTION,CHECKLIST_QUESTION_INSTRUCTION,checklistAnchors,checklistIssues,checklistResult,checklistFeedbackContext} from './checklist_review.js';
 
 // 저장소, 파일 시스템, 쿠키, 로그를 사용하지 않는 체험용 API.
@@ -165,6 +166,20 @@ async function agent(env,name,instruction,data,maxOutput=2000,signal){
   });
 }
 
+const LAYOUT_INSTRUCTION='AIEDAP AI 융합수업 지도안의 편집자입니다. 문서 내용을 개선하거나 요약하지 말고 위치만 분류하세요. 모든 값은 제공된 text에 나타나는 연속 문구를 그대로 복사하세요. 공백과 줄바꿈만 정리할 수 있습니다. 원문에 없는 칸은 빈 문자열로 두고, 분류가 불확실한 문장은 notes에 원문 그대로 보존하세요. 뒤쪽의 정교화·분석 결과도 notes에 빠짐없이 보존하세요. 페이지를 넘어 이어지는 차시의 도입·전개·마무리와 도구를 같은 차시에 연결하세요. filename은 수업 내용의 근거가 아닙니다.';
+
+// Upstage Document Parse 경로: 고정 양식이면 LLM 없이 표 라벨로 파싱하고, 양식이 다르면 Upstage 텍스트를 기존 layout 에이전트로 분류합니다.
+async function readDocumentWithUpstage(env, { name, mime, base64 }, signal) {
+  const parsed = parseLessonPlan(await upstageParse(env, { name, mime, base64 }, signal));
+  if (parsed.text.length < 30) throw new Error('읽힌 문서 내용이 너무 적습니다. 스캔 상태를 확인해 주세요.');
+  if (parsed.text.length > 45000) throw new Error('문서가 처리 범위를 초과합니다. 문서를 나누어야 합니다.');
+  const layout = parsed.matchedTemplate ? parsed.layout : await agent(env, 'layout', LAYOUT_INSTRUCTION, { filename:name, text:parsed.text }, 24000, signal);
+  const grounded = groundDraftLayout(layout, parsed.text);
+  assertElementaryPlan(parsed.text, grounded.layout);
+  return { name, text:parsed.text, formatted:grounded.layout, groundingRemoved:grounded.removedCount, usedOcr:true,
+    parser:parsed.matchedTemplate ? 'upstage-template' : 'upstage+layout', parseWarnings:parsed.warnings, parseStats:parsed.stats };
+}
+
 async function readDocument(env, body, signal) {
   const name = limit(body.name, 150).replace(/[\\/]/g, '') || 'lesson.pdf';
   const ext = name.split('.').at(-1)?.toLowerCase();
@@ -172,6 +187,7 @@ async function readDocument(env, body, signal) {
   if (!mime) throw new Error('PDF, DOCX, TXT, MD 파일을 사용해 주세요.');
   const base64 = String(body.base64 || '');
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(base64) || !base64.length || base64.length * .75 > 8 * 1024 * 1024) throw new Error('8MB 이하 파일을 업로드해 주세요.');
+  if (env.UPSTAGE_API_KEY && ['pdf','docx'].includes(ext)) return readDocumentWithUpstage(env, { name, mime, base64 }, signal);
   const file={ type:'input_file', filename:name, file_data:`data:${mime};base64,${base64}`, ...(ext === 'pdf' ? { detail:'high' } : {}) };
   const text = await generateReviewed({operation:'document',signal,onFallback:info=>noteReviewFallback(env,info),
   generate:async({previous,issues})=>outputText(await openAI(env, {
@@ -189,7 +205,7 @@ async function readDocument(env, body, signal) {
       input:[{role:'user',content:[file,{type:'input_text',text:JSON.stringify({operation:'document',candidate})}]}],max_output_tokens:6000,text:{format:{type:'json_schema',name:'outputReview',strict:true,schema:OUTPUT_REVIEW_SCHEMA}}},signal);
     return JSON.parse(outputText(review));
   }});
-  const proposed = await agent(env, 'layout', 'AIEDAP AI 융합수업 지도안의 편집자입니다. 문서 내용을 개선하거나 요약하지 말고 위치만 분류하세요. 모든 값은 제공된 text에 나타나는 연속 문구를 그대로 복사하세요. 공백과 줄바꿈만 정리할 수 있습니다. 원문에 없는 칸은 빈 문자열로 두고, 분류가 불확실한 문장은 notes에 원문 그대로 보존하세요. 뒤쪽의 정교화·분석 결과도 notes에 빠짐없이 보존하세요. 페이지를 넘어 이어지는 차시의 도입·전개·마무리와 도구를 같은 차시에 연결하세요. filename은 수업 내용의 근거가 아닙니다.', { filename:name, text }, 24000, signal);
+  const proposed = await agent(env, 'layout', LAYOUT_INSTRUCTION, { filename:name, text }, 24000, signal);
   const grounded = groundDraftLayout(proposed, text);
   assertElementaryPlan(text,grounded.layout);
   return { name, text, formatted:grounded.layout, groundingRemoved:grounded.removedCount, usedOcr:ext === 'pdf' };
