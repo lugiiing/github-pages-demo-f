@@ -1,0 +1,40 @@
+name: Upstage parse test
+
+on:
+  push:
+    branches: [upstage-parse]
+  workflow_dispatch:
+    inputs:
+      pdf:
+        description: 레포 안에 있는 지도안 PDF 경로
+        default: 'Rag/지구를 지켜라! AI 분리배출 도우미 로봇 만들기.pdf'
+
+permissions:
+  contents: read
+
+jobs:
+  parse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 파서 단위 테스트
+        run: node --test worker/upstage.test.mjs
+      - name: Upstage 실제 호출
+        env:
+          UPSTAGE_API_KEY: ${{ secrets.UPSTAGE_API_KEY }}
+          PDF: ${{ inputs.pdf || 'Rag/지구를 지켜라! AI 분리배출 도우미 로봇 만들기.pdf' }}
+        run: |
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          node scripts/upstage_parse_test.mjs "$PDF" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - name: 결과 파일 업로드
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstage-out
+          path: upstage-out/
+          retention-days: 3
+          if-no-files-found: warn
