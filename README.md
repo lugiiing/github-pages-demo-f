@@ -2,6 +2,14 @@
 
 기존 연구 DB 버전은 그대로 두고 만든 배포용 체험판입니다. GitHub Pages는 웹 화면을 제공하고, Cloudflare Worker가 OpenAI API 키를 숨긴 채 AI 요청을 처리합니다. **GitHub Pages에 폴더만 올리면 실제 AI 기능은 작동하지 않습니다.** Worker도 한 번 배포해야 합니다.
 
+## Upstage 문서 파싱 (2026-12-20)
+
+- `UPSTAGE_API_KEY` Secret이 있으면 PDF·DOCX 업로드를 OpenAI 전사·검증 대신 **Upstage Document Parse**로 읽습니다. TXT·MD와 키가 없는 경우는 기존 경로를 그대로 사용합니다.
+- AIEDAP AI 융합수업 지도안 양식이면 LLM 호출 없이 표 라벨로 `formatted`(기존 스키마: `identity` 14개 키, `objectives`, `evaluation`, `flow[차시].steps[도입·전개·마무리]`, `notes`)를 만듭니다. 양식이 다르면 Upstage 텍스트를 기존 layout 에이전트로 분류합니다. 응답의 `parser`(`upstage-template`/`upstage+layout`), `parseWarnings`, `parseStats`로 경로와 누락을 확인합니다.
+- 설정: `npx wrangler secret put UPSTAGE_API_KEY`. 선택 변수 `UPSTAGE_OCR`(기본 auto), `UPSTAGE_MODEL`(기본 document-parse), `UPSTAGE_MODE`.
+- 실호출 확인: `UPSTAGE_API_KEY=... node scripts/upstage_parse_test.mjs <지도안.pdf>` → `upstage-out/`에 원본 응답·파싱 결과 저장(Git 제외).
+- 파서 검사: `node --test worker/upstage.test.mjs`. 픽스처(`worker/upstage_fixture.mjs`)는 예시 PDF를 Upstage 형식으로 옮긴 **합성 응답**이므로, 실제 응답과 다르면 raw.json을 기준으로 픽스처와 파서를 맞춰야 합니다.
+
 ## 현재 흐름 (2026-12-17)
 
 **1 초안 업로드 → 2 수업 맥락 → 3 시뮬레이션 → 4 교사 피드백 → 5 AI 제안 확인 → 6 AI 융합수업 지도안 완성**
