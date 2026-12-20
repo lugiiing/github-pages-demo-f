@@ -37,3 +37,38 @@ test('Step 2 hides the long profile and teacher selector, exposes read-only prof
   assert.doesNotMatch(html,/data-persona-trait=|data-specialist|학생 특성 자세히 설정|함께 참여할 교과 교사/);assert.match(html,/show-persona-profile/);assert.match(html,/Big Five/);assert.doesNotMatch(html,/도전적임/);assert.match(html,/학생의 선행 지식상태/);assert.match(html,/수업시간에 떠듦/);
   const profile=renderPersonaSummary(persona,0);assert.match(profile,/기대함/);assert.match(profile,/사례를 좋아함/);assert.doesNotMatch(profile,/<script>|<textarea/);
 });
+
+import {extractLayoutBasics,normalizeGrade} from '../plan_context.js';
+import {parseLessonPlan} from './upstage.js';
+import {readFileSync} from 'node:fs';
+
+test('학교급 표기 초6·초5~6을 학년 입력칸 형식으로 바꾸고 초등이 아니면 비운다',()=>{
+  assert.equal(normalizeGrade('초6'),'초등학교 6학년');
+  assert.equal(normalizeGrade('초 3'),'초등학교 3학년');
+  assert.equal(normalizeGrade('초등 4학년'),'초등학교 4학년');
+  assert.equal(normalizeGrade('초5~6'),'초등학교 5~6학년');
+  for(const value of ['중1','초7','초등','초6, 초5','',undefined])assert.equal(normalizeGrade(value),'',String(value));
+});
+
+test('Upstage 파싱 결과(formatted.identity)로 학년·과목/단원·수업 시간·활용 자원을 채운다',()=>{
+  const layout={identity:{schoolLevel:'초6',subject:'국어',unit:'함께 연극을 즐겨요',duration:'80분 (블록)',tools:'뤼튼 트레이닝, 오토드로우'}};
+  const result=extractLayoutBasics(layout);
+  assert.deepEqual(result.values,{grade:'초등학교 6학년',subject:'국어 · 함께 연극을 즐겨요',duration:'80분 (블록)',resources:'뤼튼 트레이닝, 오토드로우'});
+  assert.equal(result.evidence.length,4);
+  assert.equal(result.evidence[0].sourceQuote,'학교급: 초6');
+  assert.deepEqual(extractLayoutBasics({identity:{schoolLevel:'중2',duration:'블록 수업'}}).values,{});
+});
+
+test('실제 Upstage 응답 전체 흐름: 텍스트와 구조 결과를 합쳐 학년이 비지 않는다',()=>{
+  const real=JSON.parse(readFileSync(new URL('./fixtures/upstage_real_aiedap_sample.json',import.meta.url),'utf8'));
+  const {text,layout}=parseLessonPlan(real);
+  const result=extractPlanBasics(text,layout);
+  assert.equal(result.values.grade,'초등학교 6학년');
+  // 실제 OCR은 셀 안 줄바꿈 자리에 공백을 넣는다("융 합"). 값 자체는 공백을 무시하고 비교한다.
+  assert.equal(result.values.subject.replace(/\s/g,''),'실과·지속가능한기술과융합');
+  assert.equal(result.values.duration,'40분');
+  assert.match(result.values.resources,/^핑퐁로봇 에듀스타트 알파, 엔트리/);
+  assert.equal(new Set(result.evidence.map(e=>e.field)).size,result.evidence.length);
+  // 구조 결과가 없을 때(OpenAI 경로)도 텍스트의 "학교급 | 초6"에서 학년을 찾는다.
+  assert.equal(extractPlanBasics(text).values.grade,'초등학교 6학년');
+});

@@ -403,7 +403,7 @@ async function upload() {
     state.filename = result.name;
     state.plan = result.text;
     state.formattedBefore = result.formatted;
-    state.planBasics=extractPlanBasics(result.text);
+    state.planBasics=extractPlanBasics(result.text,result.formatted);
     for(const [field,value] of Object.entries(state.planBasics.values))if(!state.context[field])state.context[field]=value;
     state.demoSample = !state.file;
     if (state.originalPdfUrl) URL.revokeObjectURL(state.originalPdfUrl);
